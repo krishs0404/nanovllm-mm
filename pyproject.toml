@@ -3,24 +3,35 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "nano-vllm"
-version = "0.2.0"
+name = "nanovllm-mm"
+version = "0.1.0"
 authors = [{ name = "Xingkai Yu" }]
 license = "MIT"
 license-files = ["LICENSE"]
 readme = "README.md"
-description = "a lightweight vLLM implementation built from scratch"
+description = "nano-vllm fork — multimodal (Qwen2-VL) experiments"
 requires-python = ">=3.10,<3.13"
 dependencies = [
     "torch>=2.4.0",
     "triton>=3.0.0",
     "transformers>=4.51.0",
+    "tqdm>=4.66",
     "flash-attn",
     "xxhash",
 ]
 
+[project.optional-dependencies]
+mm = [
+    "pillow>=10.0",
+    "qwen-vl-utils>=0.0.8",
+    "accelerate>=0.30",
+    "requests>=2.31",
+]
+dev = ["pytest>=8.0", "ruff>=0.4"]
+
 [project.urls]
-Homepage="https://github.com/GeeeekExplorer/nano-vllm"
+Homepage = "https://github.com/GeeeekExplorer/nano-vllm"
+Fork = "https://github.com/GeeeekExplorer/nano-vllm"
 
 [tool.setuptools.packages.find]
 where = ["."]

@@ -6,7 +6,36 @@
 <a href="https://trendshift.io/repositories/15323" target="_blank"><img src="https://trendshift.io/api/badge/repositories/15323" alt="GeeeekExplorer%2Fnano-vllm | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
 </p>
 
-# Nano-vLLM
+# nanovllm-mm
+
+Fork of [nano-vllm](https://github.com/GeeeekExplorer/nano-vllm) for **multimodal (Qwen2-VL)** experiments. See [FORK.md](FORK.md).
+
+Upstream text inference is unchanged. Multimodal work lives under `nanovllm/multimodal/`:
+
+| Component | Purpose |
+|-----------|---------|
+| `processor.py` | Qwen2-VL `AutoProcessor` — images + chat template |
+| `hf_engine.py` | Full-model HF bridge (generate with image) |
+| `native_plan.py` | Roadmap to port vision into `model_runner` |
+
+### Multimodal quick start
+
+```bash
+pip install -e ".[mm]"
+huggingface-cli download Qwen/Qwen2.5-VL-3B-Instruct --local-dir ~/models/Qwen2.5-VL-3B-Instruct
+
+# Inspect processor tensors (downloads processor config)
+python examples/vlm_processor_inspect.py --model ~/models/Qwen2.5-VL-3B-Instruct --image ./assets/logo.png
+
+# End-to-end generation (GPU)
+python examples/vlm_hf_generate.py --model ~/models/Qwen2.5-VL-3B-Instruct --image ./assets/logo.png
+```
+
+Native nano-vllm scheduling + CUDA graphs for VLMs are **not implemented yet** — use the HF bridge to validate workloads, then port ViT/merger per `nanovllm/multimodal/native_plan.py`.
+
+---
+
+# Nano-vLLM (upstream)
 
 A lightweight vLLM implementation built from scratch.
 
