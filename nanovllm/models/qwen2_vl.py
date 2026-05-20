@@ -27,8 +27,13 @@ What is ported vs delegated:
 
 from __future__ import annotations
 
+import hashlib
 import torch
-from transformers import AutoConfig, AutoModel, AutoProcessor
+from transformers import AutoConfig, AutoProcessor
+try:
+    from transformers import AutoModelForVision2Seq as _AutoVLM
+except ImportError:
+    from transformers import AutoModelForImageTextToText as _AutoVLM
 
 IMAGE_TOKEN_ID = 151655   # Qwen2-VL special token <|vision_start|> / image placeholder
 
@@ -59,11 +64,12 @@ class Qwen2VLVisionBridge:
         # Load full model then keep only vision components to save VRAM.
         # (Loading only the visual submodel via AutoModel is not yet stable
         #  for Qwen2.5-VL; the full-model-then-prune approach is safer.)
-        full = AutoModel.from_pretrained(
+        full = _AutoVLM.from_pretrained(
             model_path,
             torch_dtype=dtype,
             device_map=device,
             trust_remote_code=True,
+            attn_implementation="eager",
         )
         self.visual = full.visual     # Qwen2VLVisionTransformer
         del full                      # free decoder weights — those are loaded natively
@@ -71,6 +77,17 @@ class Qwen2VLVisionBridge:
         self.visual.eval()
         self.hidden_size: int = cfg.hidden_size
         self.image_token_id: int = getattr(cfg, "image_token_id", IMAGE_TOKEN_ID)
+        # Content-addressed cache: image hash → vision embeddings (GPU tensor).
+        # GPU memory pools never reallocate, so cached tensors remain valid
+        # for the lifetime of the bridge. Inspired by SGLang's IPC handle cache.
+        self._embed_cache: dict[str, torch.Tensor] = {}
+        self.cache_hits = 0
+        self.cache_misses = 0
+
+    @staticmethod
+    def _image_hash(pixel_values: torch.Tensor) -> str:
+        """SHA-1 of raw pixel bytes — fast and collision-resistant for GPU tensors."""
+        return hashlib.sha1(pixel_values.cpu().numpy().tobytes()).hexdigest()
 
     @torch.inference_mode()
     def encode_images(
@@ -78,13 +95,34 @@ class Qwen2VLVisionBridge:
         pixel_values: torch.Tensor,
         image_grid_thw: torch.Tensor,
     ) -> torch.Tensor:
-        """Run ViT + merger → vision token embeddings.
+        """Run ViT + merger → vision token embeddings, with content-addressed cache.
+
+        Same image (identical pixel_values) runs the ViT exactly once per
+        bridge lifetime. Cache hit returns the stored GPU tensor directly —
+        zero extra compute, zero extra memory copy.
 
         Returns: [total_vision_tokens, hidden_size]
         """
+        key = self._image_hash(pixel_values)
+        if key in self._embed_cache:
+            self.cache_hits += 1
+            return self._embed_cache[key]
+
+        self.cache_misses += 1
         pixel_values = pixel_values.to(self.device, self.dtype)
         image_grid_thw = image_grid_thw.to(self.device)
-        return self.visual(pixel_values, grid_thw=image_grid_thw)
+        embeds = self.visual(pixel_values, grid_thw=image_grid_thw)
+        self._embed_cache[key] = embeds
+        return embeds
+
+    @property
+    def cache_stats(self) -> dict:
+        total = self.cache_hits + self.cache_misses
+        return {
+            "hits": self.cache_hits,
+            "misses": self.cache_misses,
+            "hit_rate": self.cache_hits / total if total else 0.0,
+        }
 
     @torch.inference_mode()
     def get_merged_embeds(
