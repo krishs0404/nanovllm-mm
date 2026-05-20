@@ -3,7 +3,13 @@ from torch import nn
 import triton
 import triton.language as tl
 
-from flash_attn import flash_attn_varlen_func, flash_attn_with_kvcache
+try:
+    from flash_attn import flash_attn_varlen_func, flash_attn_with_kvcache
+    _FLASH_ATTN_AVAILABLE = True
+except ImportError:
+    _FLASH_ATTN_AVAILABLE = False
+    flash_attn_varlen_func = flash_attn_with_kvcache = None
+
 from nanovllm.utils.context import get_context
 
 
@@ -57,6 +63,12 @@ class Attention(nn.Module):
         self.k_cache = self.v_cache = torch.tensor([])
 
     def forward(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor):
+        if not _FLASH_ATTN_AVAILABLE:
+            raise ImportError(
+                "flash-attn is required for native model inference. "
+                "Install it: pip install flash-attn --no-build-isolation\n"
+                "For HF-bridge-only usage (Phase A), this codepath is not reached."
+            )
         context = get_context()
         k_cache, v_cache = self.k_cache, self.v_cache
         if k_cache.numel() and v_cache.numel():

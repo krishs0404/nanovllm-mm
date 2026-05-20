@@ -27,7 +27,7 @@ def main() -> None:
     p.add_argument("--image", required=True, help="Image file path")
     p.add_argument("--prompt", default="Describe this image briefly.")
     p.add_argument("--max-tokens", type=int, default=64)
-    p.add_argument("--temperature", type=float, default=0.0)
+    p.add_argument("--temperature", type=float, default=0.01)
     args = p.parse_args()
 
     engine = HfVlmEngine(args.model)

@@ -27,7 +27,7 @@ def main() -> None:
     args = p.parse_args()
 
     engine = HfVlmEngine(args.model)
-    sp = SamplingParams(temperature=0.0, max_tokens=32)
+    sp = SamplingParams(temperature=0.01, max_tokens=32)
 
     text_only = [VlmMessage.user("What is 2+2? Reply with one number.")]
     with_image = [VlmMessage.user("What color dominates this image? One word.", ImageInput(args.image))]

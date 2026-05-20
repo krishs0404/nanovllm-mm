@@ -135,6 +135,8 @@ class ModelRunner:
         max_seqlen_k = 0
         slot_mapping = []
         block_tables = None
+        mm_embeds_parts = []   # collect per-seq inputs_embeds slices (multimodal)
+        has_multimodal = any(getattr(seq, "is_multimodal", False) for seq in seqs)
         for seq in seqs:
             seqlen = len(seq)
             start = min(seq.num_cached_tokens, seqlen - 1)
@@ -147,6 +149,12 @@ class ModelRunner:
             cu_seqlens_k.append(cu_seqlens_k[-1] + seqlen_k)
             max_seqlen_q = max(seqlen_q, max_seqlen_q)
             max_seqlen_k = max(seqlen_k, max_seqlen_k)
+            if has_multimodal:
+                if getattr(seq, "is_multimodal", False) and seq.inputs_embeds is not None:
+                    mm_embeds_parts.append(seq.inputs_embeds[start:end].cuda(non_blocking=True))
+                else:
+                    # placeholder — will be replaced by embedding lookup below
+                    mm_embeds_parts.append(None)
             if not seq.block_table:    # warmup
                 continue
             start_block = start // self.block_size
@@ -168,7 +176,25 @@ class ModelRunner:
         cu_seqlens_k = torch.tensor(cu_seqlens_k, dtype=torch.int32, pin_memory=True).cuda(non_blocking=True)
         slot_mapping = torch.tensor(slot_mapping, dtype=torch.int32, pin_memory=True).cuda(non_blocking=True)
         set_context(True, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, slot_mapping, None, block_tables)
-        return input_ids, positions
+
+        if has_multimodal:
+            # Build merged inputs_embeds: for multimodal seqs use pre-computed
+            # vision+text embeds; for text-only seqs use embedding table lookup.
+            parts = []
+            offset = 0
+            for part in mm_embeds_parts:
+                if part is not None:
+                    parts.append(part)
+                    offset += part.shape[0]
+                else:
+                    n = cu_seqlens_q[len(parts) + 1].item() - cu_seqlens_q[len(parts)].item()
+                    ids = input_ids[offset: offset + n]
+                    parts.append(self.model.model.embed_tokens(ids))
+                    offset += n
+            inputs_embeds = torch.cat(parts, dim=0)
+            return input_ids, positions, inputs_embeds
+
+        return input_ids, positions, None
 
     def prepare_decode(self, seqs: list[Sequence]):
         input_ids = []
@@ -194,9 +220,10 @@ class ModelRunner:
         return temperatures
 
     @torch.inference_mode()
-    def run_model(self, input_ids: torch.Tensor, positions: torch.Tensor, is_prefill: bool):
+    def run_model(self, input_ids: torch.Tensor, positions: torch.Tensor, is_prefill: bool,
+                  inputs_embeds: "torch.Tensor | None" = None):
         if is_prefill or self.enforce_eager or input_ids.size(0) > 512:
-            return self.model.compute_logits(self.model(input_ids, positions))
+            return self.model.compute_logits(self.model(input_ids, positions, inputs_embeds=inputs_embeds))
         else:
             bs = input_ids.size(0)
             context = get_context()
@@ -213,9 +240,13 @@ class ModelRunner:
             return self.model.compute_logits(graph_vars["outputs"][:bs])
 
     def run(self, seqs: list[Sequence], is_prefill: bool) -> list[int]:
-        input_ids, positions = self.prepare_prefill(seqs) if is_prefill else self.prepare_decode(seqs)
+        inputs_embeds = None
+        if is_prefill:
+            input_ids, positions, inputs_embeds = self.prepare_prefill(seqs)
+        else:
+            input_ids, positions = self.prepare_decode(seqs)
         temperatures = self.prepare_sample(seqs) if self.rank == 0 else None
-        logits = self.run_model(input_ids, positions, is_prefill)
+        logits = self.run_model(input_ids, positions, is_prefill, inputs_embeds=inputs_embeds)
         token_ids = self.sampler(logits, temperatures).tolist() if self.rank == 0 else None
         reset_context()
         return token_ids

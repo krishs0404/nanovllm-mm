@@ -1,8 +1,14 @@
+from __future__ import annotations
+
 from copy import copy
 from enum import Enum, auto
 from itertools import count
+from typing import TYPE_CHECKING
 
 from nanovllm.sampling_params import SamplingParams
+
+if TYPE_CHECKING:
+    import torch
 
 
 class SequenceStatus(Enum):
@@ -28,6 +34,15 @@ class Sequence:
         self.temperature = sampling_params.temperature
         self.max_tokens = sampling_params.max_tokens
         self.ignore_eos = sampling_params.ignore_eos
+
+        # Multimodal fields — only set for image-containing requests.
+        # inputs_embeds: [T, hidden_size] pre-merged tensor (vision + text).
+        # When set, prepare_prefill uses it directly instead of the token
+        # embedding table.  None for all text-only requests.
+        self.is_multimodal: bool = False
+        self.inputs_embeds: "torch.Tensor | None" = None
+        # image_grid_thw and pixel_values kept for metadata/logging only
+        self.image_grid_thw: "torch.Tensor | None" = None
 
     def __len__(self):
         return self.num_tokens
@@ -70,10 +85,26 @@ class Sequence:
 
     def __getstate__(self):
         last_state = self.token_ids if self.num_completion_tokens == 0 or self.num_cached_tokens < self.num_tokens else self.last_token
-        return (self.num_tokens, self.num_prompt_tokens, self.num_cached_tokens, self.num_scheduled_tokens, self.block_table, last_state)
+        # inputs_embeds is a GPU tensor — move to CPU for pickling, or drop if
+        # already consumed (decode steps no longer need it).
+        embeds = None
+        if self.inputs_embeds is not None:
+            embeds = self.inputs_embeds.cpu()
+        return (
+            self.num_tokens, self.num_prompt_tokens, self.num_cached_tokens,
+            self.num_scheduled_tokens, self.block_table, last_state,
+            self.is_multimodal, embeds, self.image_grid_thw,
+        )
 
     def __setstate__(self, state):
-        self.num_tokens, self.num_prompt_tokens, self.num_cached_tokens, self.num_scheduled_tokens, self.block_table, last_state = state
+        if len(state) == 6:
+            # Backwards-compatible: old text-only checkpoint
+            self.num_tokens, self.num_prompt_tokens, self.num_cached_tokens, self.num_scheduled_tokens, self.block_table, last_state = state
+            self.is_multimodal = False
+            self.inputs_embeds = None
+            self.image_grid_thw = None
+        else:
+            self.num_tokens, self.num_prompt_tokens, self.num_cached_tokens, self.num_scheduled_tokens, self.block_table, last_state, self.is_multimodal, self.inputs_embeds, self.image_grid_thw = state
         if isinstance(last_state, list):
             self.token_ids = last_state
             self.last_token = self.token_ids[-1]

@@ -13,7 +13,12 @@ from dataclasses import dataclass
 from typing import Any
 
 import torch
-from transformers import AutoModelForVision2Seq, AutoProcessor
+try:
+    from transformers import AutoModelForVision2Seq
+except ImportError:
+    # transformers ≥5.0 renamed AutoModelForVision2Seq
+    from transformers import AutoModelForImageTextToText as AutoModelForVision2Seq
+from transformers import AutoProcessor
 
 from nanovllm.multimodal.messages import VlmMessage
 from nanovllm.multimodal.processor import is_qwen_vl_model
@@ -50,6 +55,7 @@ class HfVlmEngine:
             torch_dtype=dtype,
             device_map=device if device != "cpu" else None,
             trust_remote_code=True,
+            attn_implementation="eager",
         )
         if device == "cpu":
             self.model = self.model.to(device)
